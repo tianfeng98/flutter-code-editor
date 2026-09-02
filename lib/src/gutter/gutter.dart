@@ -102,6 +102,16 @@ class GutterWidget extends StatelessWidget {
         style.showLineNumbers ? '${i + 1}' : ' ',
         style: style.textStyle,
         textAlign: style.textAlign,
+        // 代码区 EditableText 内部使用 StrutStyle(forceStrutHeight,
+        // leadingDistribution: even) 统一行高与 baseline，而行号列是纯数字，其
+        // 字形 ascent 与代码行字母混合内容不同，且默认 leadingDistribution 为
+        // proportional，会令行号基线比代码低。这里用等价的 strut 归一，
+        // 保证两侧逐行对齐。
+        strutStyle: StrutStyle.fromTextStyle(
+          style.textStyle ?? const TextStyle(),
+          forceStrutHeight: true,
+          leadingDistribution: TextLeadingDistribution.even,
+        ),
       );
     }
   }

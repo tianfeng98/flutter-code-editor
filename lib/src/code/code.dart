@@ -326,10 +326,23 @@ class Code {
     TextSelection oldSelection,
     TextEditingValue visibleAfter,
   ) {
-    final visibleRangeAfter = visibleAfter.getChangedRange(
-          TextEditingValue(text: visibleText, selection: oldSelection),
+    // IME（如拼音输入法）可能产生瞬态越界选区，
+    // 先把新旧选区钳制到各自文本范围内再 diff，避免计算失败。
+    final clampedOldSelection = _clampSelection(
+      oldSelection,
+      visibleText.length,
+    );
+    final clampedVisibleAfter = visibleAfter.copyWith(
+      selection: _clampSelection(
+        visibleAfter.selection,
+        visibleAfter.text.length,
+      ),
+    );
+
+    final visibleRangeAfter = clampedVisibleAfter.getChangedRange(
+          TextEditingValue(text: visibleText, selection: clampedOldSelection),
         ) ??
-        visibleAfter.text.getChangedRange(
+        clampedVisibleAfter.text.getChangedRange(
           visibleText,
           attributeChangeTo: TextAffinity.upstream,
         );
@@ -395,7 +408,7 @@ class Code {
     }
 
     final fullTextAfter = rangeBefore.textBefore(text) +
-        visibleRangeAfter.textInside(visibleAfter.text) +
+        visibleRangeAfter.textInside(clampedVisibleAfter.text) +
         rangeBefore.textAfter(text);
 
     // The line at [start] has changed for sure.
@@ -527,6 +540,30 @@ class Code {
           hiddenRanges.cutHighlighted(highlighted)?.splitLines(),
       visibleText: hiddenRanges.cutString(text),
       visibleSectionNames: visibleSectionNames,
+    );
+  }
+
+  /// 把选区偏移钳制到 [0, textLength] 区间。
+  ///
+  /// IME 组字过程中平台可能下发越界的瞬态选区，直接参与
+  /// diff 计算会抛异常或得出错误结果。
+  static TextSelection _clampSelection(
+    TextSelection selection,
+    int textLength,
+  ) {
+    int clampOffset(int offset) {
+      if (offset < 0) {
+        return 0;
+      }
+      if (offset > textLength) {
+        return textLength;
+      }
+      return offset;
+    }
+
+    return selection.copyWith(
+      baseOffset: clampOffset(selection.baseOffset),
+      extentOffset: clampOffset(selection.extentOffset),
     );
   }
 }

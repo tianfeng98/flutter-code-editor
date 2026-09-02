@@ -317,11 +317,22 @@ class CodeController extends TextEditingController {
   }
 
   KeyEventResult onKey(KeyEvent event) {
+    // IME 组字期间的按键交给输入法/框架处理，不触发编辑器快捷逻辑。
+    if (hasActiveComposition) {
+      return KeyEventResult.ignored;
+    }
+
     if (event is KeyDownEvent || event is KeyRepeatEvent) {
       return _onKeyDownRepeat(event);
     }
 
     return KeyEventResult.ignored; // The framework will handle.
+  }
+
+  /// 当前是否处于 IME 组字（composing）状态。
+  bool get hasActiveComposition {
+    final composing = value.composing;
+    return composing.isValid && !composing.isCollapsed;
   }
 
   KeyEventResult _onKeyDownRepeat(KeyEvent event) {
@@ -345,6 +356,11 @@ class CodeController extends TextEditingController {
   }
 
   void onEnterKeyAction() {
+    // IME 组字期间的 Enter 用于确认候选词，不应插入换行。
+    if (hasActiveComposition) {
+      return;
+    }
+
     if (popupController.shouldShow) {
       insertSelectedWord();
       return;
@@ -368,6 +384,11 @@ class CodeController extends TextEditingController {
   }
 
   void onTabKeyAction() {
+    // IME 组字期间的 Tab 交给输入法处理，不插入缩进。
+    if (hasActiveComposition) {
+      return;
+    }
+
     if (popupController.shouldShow) {
       insertSelectedWord();
       return;
@@ -443,10 +464,29 @@ class CodeController extends TextEditingController {
 
   @override
   set value(TextEditingValue newValue) {
+    final hadActiveCompositionInOldValue = hasActiveComposition;
     final hasTextChanged = newValue.text != super.value.text;
     final hasSelectionChanged = newValue.selection != super.value.selection;
+    final hasComposingChanged = newValue.composing != super.value.composing;
+    final hasActiveComposingInNewValue =
+        newValue.composing.isValid && !newValue.composing.isCollapsed;
 
-    if (!hasTextChanged && !hasSelectionChanged) {
+    if (!hasTextChanged && !hasSelectionChanged && !hasComposingChanged) {
+      return;
+    }
+
+    if (hasActiveComposingInNewValue || hadActiveCompositionInOldValue) {
+      if (readOnly && hasTextChanged) {
+        return;
+      }
+
+      // IME 组字期间（含提交那一次更新）：保留平台下发的编辑状态，
+      // 跳过修饰器等编辑变换（它们会打断组字/提交），
+      // 仅同步内部代码状态，保证高亮渲染不漂移。
+      if (hasTextChanged) {
+        _updateCodeIfChanged(newValue.text);
+      }
+      super.value = newValue;
       return;
     }
 
@@ -917,6 +957,17 @@ class CodeController extends TextEditingController {
     TextStyle? style,
     bool? withComposing,
   }) {
+    // IME 组字（如拼音）依赖 Flutter 默认的 composing 感知渲染
+    // （组字下划线等）。组字期间委托给 super 的默认实现，
+    // 保证 composing 区间被正确渲染；组字结束后恢复语法高亮。
+    if (hasActiveComposition) {
+      return super.buildTextSpan(
+        context: context,
+        style: style,
+        withComposing: withComposing ?? true,
+      );
+    }
+
     final spanBeforeSearch = _createTextSpan(
       context: context,
       style: style,
