@@ -1,6 +1,7 @@
 import 'dart:math';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:linked_scroll_controller/linked_scroll_controller.dart';
 
@@ -164,6 +165,14 @@ class CodeField extends StatefulWidget {
   final TextSelectionThemeData? textSelectionTheme;
   final FocusNode? focusNode;
 
+  /// Whether Tab / Shift+Tab move focus out of the field instead of
+  /// inserting / removing indentation.
+  ///
+  /// Defaults to false to preserve the editor's indentation shortcuts.
+  /// Set to true when the field is embedded in a form that expects Web-style
+  /// Tab navigation between controls.
+  final bool tabFocusTraversal;
+
   @Deprecated('Use gutterStyle instead')
   final bool? lineNumbers;
 
@@ -190,6 +199,7 @@ class CodeField extends StatefulWidget {
     this.textSelectionTheme,
     this.lineNumberBuilder,
     this.focusNode,
+    this.tabFocusTraversal = false,
     this.onChanged,
     @Deprecated('Use gutterStyle instead') this.lineNumbers,
     @Deprecated('Use gutterStyle instead')
@@ -221,6 +231,7 @@ class _CodeFieldState extends State<CodeField> {
   double painterHeight = 0;
 
   FocusNode? _focusNode;
+  double? _editorWidth;
   String? lines;
   String longestLine = '';
   Size? windowSize;
@@ -422,9 +433,18 @@ class _CodeFieldState extends State<CodeField> {
         LogicalKeySet(
           LogicalKeyboardKey.enter,
         ): const EnterKeyIntent(),
-        LogicalKeySet(
-          LogicalKeyboardKey.tab,
-        ): const TabKeyIntent(),
+        if (widget.tabFocusTraversal) ...{
+          LogicalKeySet(
+            LogicalKeyboardKey.tab,
+          ): const NextFocusIntent(),
+          LogicalKeySet(
+            LogicalKeyboardKey.shift,
+            LogicalKeyboardKey.tab,
+          ): const PreviousFocusIntent(),
+        } else
+          LogicalKeySet(
+            LogicalKeyboardKey.tab,
+          ): const TabKeyIntent(),
       },
     };
 
@@ -459,28 +479,42 @@ class _CodeFieldState extends State<CodeField> {
       data: Theme.of(context).copyWith(
         textSelectionTheme: widget.textSelectionTheme,
       ),
-      child: LayoutBuilder(
-        builder: (BuildContext context, BoxConstraints constraints) {
-          // Control horizontal scrolling
-          return _wrapInScrollView(codeField, textStyle, constraints.maxWidth);
+      // 用宽度上报器取代 LayoutBuilder：LayoutBuilder 会把 TextField 推迟到
+      // 布局阶段才挂载，导致焦点节点在 WidgetOrderTraversalPolicy 下被排到
+      // 后续兄弟控件之后。这里 child 仍按正常 build 挂载，只在首帧后把可用
+      // 宽度回填给 _wrapInScrollView。
+      child: _EditorWidthReporter(
+        onWidthChanged: (width) {
+          if (!mounted || width == _editorWidth) {
+            return;
+          }
+          setState(() {
+            _editorWidth = width;
+          });
         },
+        child: _wrapInScrollView(codeField, textStyle, _editorWidth ?? 0),
       ),
     );
 
-    return FocusableActionDetector(
-      actions: widget.controller.actions,
+    // 不再使用 FocusableActionDetector：它会在 TextField 之外额外创建一个
+    // 可聚焦节点，使代码编辑器产生两个 Tab 停留点。这里只保留 Shortcuts /
+    // Actions，按键从 TextField 的焦点节点向上冒泡即可命中。
+    return Shortcuts(
       shortcuts: shortcuts,
-      child: Container(
-        decoration: widget.decoration,
-        color: _backgroundCol,
-        key: _codeFieldKey,
-        padding: const EdgeInsets.only(left: 8),
-        child: Row(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            if (widget.gutterStyle.showGutter) _buildGutter(),
-            Expanded(key: _editorKey, child: editingField),
-          ],
+      child: Actions(
+        actions: widget.controller.actions,
+        child: Container(
+          decoration: widget.decoration,
+          color: _backgroundCol,
+          key: _codeFieldKey,
+          padding: const EdgeInsets.only(left: 8),
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              if (widget.gutterStyle.showGutter) _buildGutter(),
+              Expanded(key: _editorKey, child: editingField),
+            ],
+          ),
         ),
       ),
     );
@@ -671,5 +705,52 @@ class _CodeFieldState extends State<CodeField> {
         );
       },
     );
+  }
+}
+
+
+/// 在布局阶段上报子级可用宽度，并让子级保持正常 build 挂载时机。
+class _EditorWidthReporter extends SingleChildRenderObjectWidget {
+  const _EditorWidthReporter({
+    required this.onWidthChanged,
+    required super.child,
+  });
+
+  final ValueChanged<double> onWidthChanged;
+
+  @override
+  RenderObject createRenderObject(BuildContext context) {
+    return _RenderEditorWidthReporter(onWidthChanged);
+  }
+
+  @override
+  void updateRenderObject(
+    BuildContext context,
+    _RenderEditorWidthReporter renderObject,
+  ) {
+    renderObject.onWidthChanged = onWidthChanged;
+  }
+}
+
+class _RenderEditorWidthReporter extends RenderProxyBox {
+  _RenderEditorWidthReporter(this.onWidthChanged);
+
+  ValueChanged<double> onWidthChanged;
+  double? _reportedWidth;
+
+  @override
+  void performLayout() {
+    super.performLayout();
+    final width = constraints.hasBoundedWidth
+        ? constraints.maxWidth
+        : size.width;
+    if (_reportedWidth == width) {
+      return;
+    }
+    _reportedWidth = width;
+    // 布局阶段不能 setState，延后到帧结束再回填宽度。
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      onWidthChanged(width);
+    });
   }
 }
